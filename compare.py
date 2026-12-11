@@ -3,6 +3,14 @@ import streamlit.components.v1 as components
 from difflib import HtmlDiff, unified_diff
 from io import BytesIO
 
+# ======================
+# Page Config
+# ======================
+st.set_page_config(
+    page_title="PDF Tools",
+    page_icon="📄",
+    layout="centered"
+)
 
 
 
