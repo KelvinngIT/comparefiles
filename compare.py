@@ -230,4 +230,4 @@ if st.button("🔍 Compare Files", type="primary", use_container_width=True):
 
 # Footer
 st.markdown("---")
-st.caption("Built with Streamlit • Supports Word, Excel, PDF, Code & Text files")
+
