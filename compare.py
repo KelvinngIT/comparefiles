@@ -1,11 +1,9 @@
 import streamlit as st
-from pathlib import Path
-import tempfile
-import os
+import streamlit.components.v1 as components
 from difflib import HtmlDiff, unified_diff
 from io import BytesIO
 
-# ---------- Extractors (same logic as before) ----------
+# ---------- Extractors ----------
 
 def extract_text_file(file) -> str:
     try:
@@ -25,6 +23,8 @@ def extract_docx(file) -> str:
                 if row_text.strip():
                     paragraphs.append(row_text)
         return "\n".join(paragraphs)
+    except ImportError:
+        return "[Error: python-docx is not installed. Add it to requirements.txt]"
     except Exception as e:
         return f"[Error reading Word file: {e}]"
 
@@ -39,10 +39,12 @@ def extract_xlsx(file) -> str:
             lines.append(f"=== Sheet: {sheet_name} ===")
             for row in ws.iter_rows(values_only=True):
                 row_vals = [str(cell) if cell is not None else "" for cell in row]
-                if any(v.strip() for v in row_vals):
+                if any(str(v).strip() for v in row_vals):
                     lines.append("\t".join(row_vals))
             lines.append("")
         return "\n".join(lines)
+    except ImportError:
+        return "[Error: openpyxl is not installed. Add it to requirements.txt]"
     except Exception as e:
         return f"[Error reading Excel file: {e}]"
 
@@ -57,6 +59,8 @@ def extract_pdf(file) -> str:
             if text.strip():
                 pages.append(f"--- Page {i} ---\n{text}")
         return "\n\n".join(pages)
+    except ImportError:
+        return "[Error: pypdf is not installed. Add it to requirements.txt]"
     except Exception as e:
         return f"[Error reading PDF: {e}]"
 
@@ -76,8 +80,9 @@ def get_content(file) -> str:
 # ---------- Diff helpers ----------
 
 def make_html_diff(text1: str, text2: str, name1: str, name2: str) -> str:
-    html_diff = HtmlDiff(wrapcolumn=90)
-    return html_diff.make_file(
+    """Return only the HTML table (cleaner than full page)"""
+    html_diff = HtmlDiff(wrapcolumn=80)
+    table = html_diff.make_table(
         text1.splitlines(),
         text2.splitlines(),
         fromdesc=name1,
@@ -85,6 +90,26 @@ def make_html_diff(text1: str, text2: str, name1: str, name2: str) -> str:
         context=True,
         numlines=3
     )
+    
+    # Add nice CSS
+    style = """
+    <style>
+        table.diff {
+            font-family: Consolas, Monaco, monospace;
+            font-size: 13px;
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .diff_header { background-color: #e0e0e0; }
+        td.diff_header { text-align: right; padding: 2px 8px; }
+        .diff_next { background-color: #c0c0c0; }
+        .diff_add { background-color: #aaffaa; }
+        .diff_chg { background-color: #ffff77; }
+        .diff_sub { background-color: #ffaaaa; }
+        td { padding: 2px 6px; vertical-align: top; }
+    </style>
+    """
+    return style + table
 
 
 def make_unified_diff(text1: str, text2: str, name1: str, name2: str) -> str:
@@ -125,25 +150,19 @@ with st.sidebar:
     - `.pdf`
     - `.txt`, `.py`, `.js`, `.java`, `.cpp`, `.md`, etc.
     """)
+    st.markdown("---")
+    st.info("Make sure these packages are in requirements.txt:\n- python-docx\n- openpyxl\n- pypdf")
 
-# Main area - two file uploaders
+# Main area
 col1, col2 = st.columns(2)
 
 with col1:
     st.subheader("File 1 (Old / Original)")
-    file1 = st.file_uploader(
-        "Upload first file",
-        type=None,  # allow any
-        key="file1"
-    )
+    file1 = st.file_uploader("Upload first file", key="file1")
 
 with col2:
     st.subheader("File 2 (New / Modified)")
-    file2 = st.file_uploader(
-        "Upload second file",
-        type=None,
-        key="file2"
-    )
+    file2 = st.file_uploader("Upload second file", key="file2")
 
 # Compare button
 if st.button("🔍 Compare Files", type="primary", use_container_width=True):
@@ -157,26 +176,28 @@ if st.button("🔍 Compare Files", type="primary", use_container_width=True):
             name1 = file1.name
             name2 = file2.name
 
-            # Show basic info
-            st.success(f"Compared: **{name1}** ↔ **{name2}**")
+            st.success(f"Compared: **{name1}**  ↔  **{name2}**")
 
-            # Stats
             lines1 = len(content1.splitlines())
             lines2 = len(content2.splitlines())
-            st.caption(f"File 1: {lines1} lines | File 2: {lines2} lines")
+            st.caption(f"File 1: {lines1} lines  |  File 2: {lines2} lines")
 
-            if content1 == content2:
+            # Check for extraction errors
+            if content1.startswith("[Error") or content2.startswith("[Error"):
+                st.error("One or both files could not be read properly.")
+                st.code(content1 if content1.startswith("[Error") else content2)
+            elif content1 == content2:
                 st.balloons()
                 st.success("✅ The two files are identical!")
             else:
-                st.info("Differences found.")
+                st.info("Differences found ↓")
 
                 if view_mode == "Side-by-side (HTML)":
                     html = make_html_diff(content1, content2, name1, name2)
-                    # Streamlit can display HTML
-                    st.components.v1.html(html, height=800, scrolling=True)
+                    
+                    # Display the HTML table
+                    components.html(html, height=700, scrolling=True)
 
-                    # Also offer download
                     st.download_button(
                         label="⬇️ Download HTML Report",
                         data=html,
@@ -199,10 +220,10 @@ if st.button("🔍 Compare Files", type="primary", use_container_width=True):
                     c1, c2 = st.columns(2)
                     with c1:
                         st.subheader(name1)
-                        st.text_area("Content", content1, height=500)
+                        st.text_area("Content", content1, height=500, key="raw1")
                     with c2:
                         st.subheader(name2)
-                        st.text_area("Content", content2, height=500)
+                        st.text_area("Content", content2, height=500, key="raw2")
 
 # Footer
 st.markdown("---")
