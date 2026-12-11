@@ -3,6 +3,90 @@ import streamlit.components.v1 as components
 from difflib import HtmlDiff, unified_diff
 from io import BytesIO
 
+
+# ======================
+# Sidebar - Login + Support
+# ======================
+st.sidebar.header("🔐 Login with Email")
+if not st.session_state.logged_in:
+    if not st.session_state.code_sent:
+        with st.sidebar.form("email_form"):
+            email = st.text_input("Email address", placeholder="you@example.com")
+            send_btn = st.form_submit_button(
+                "Send Verification Code", use_container_width=True, type="primary"
+            )
+            if send_btn:
+                email = email.strip().lower()
+                if not email:
+                    st.error("Please enter your email.")
+                elif not is_valid_email(email):
+                    st.error("Please enter a valid email address.")
+                else:
+                    code = generate_verification_code()
+                    st.session_state.verification_code = code
+                    st.session_state.pending_email = email
+                    st.session_state.code_sent = True
+                    st.rerun()
+    else:
+        st.sidebar.info(f"Code sent to:\n**{st.session_state.pending_email}**")
+        st.sidebar.warning(f"🧪 Demo Code: **{st.session_state.verification_code}**")
+        with st.sidebar.form("verify_form"):
+            user_code = st.text_input("Enter 6-digit verification code", max_chars=6)
+            col1, col2 = st.columns(2)
+            with col1:
+                verify_btn = st.form_submit_button(
+                    "Verify & Login", use_container_width=True, type="primary"
+                )
+            with col2:
+                back_btn = st.form_submit_button("← Back", use_container_width=True)
+            if back_btn:
+                st.session_state.code_sent = False
+                st.session_state.verification_code = None
+                st.session_state.pending_email = None
+                st.rerun()
+            if verify_btn:
+                if user_code.strip() == st.session_state.verification_code:
+                    st.session_state.logged_in = True
+                    st.session_state.user_email = st.session_state.pending_email
+                    st.session_state.code_sent = False
+                    st.session_state.verification_code = None
+                    st.session_state.pending_email = None
+                    st.success("Login successful!")
+                    st.rerun()
+                else:
+                    st.error("Incorrect verification code. Please try again.")
+else:
+    st.sidebar.success(f"Logged in as:\n**{st.session_state.user_email}**")
+    if st.sidebar.button("Logout", use_container_width=True):
+        st.session_state.logged_in = False
+        st.session_state.user_email = None
+        st.session_state.merged_pdf = None
+        st.session_state.single_pdf_bytes = None
+        st.session_state.single_pdf_name = None
+        st.session_state.total_pages = 0
+        st.session_state.converted_docx = None
+        st.session_state.extracted_text = None
+        st.session_state.overlay_result = None
+        st.session_state.pdf_images = None
+        st.session_state.pdf_images_name = None
+        st.session_state.bank_stmt_text = None
+        st.session_state.bank_stmt_rows = None
+        st.session_state.bank_stmt_excel = None
+        st.rerun()
+
+# Support the Writer
+st.sidebar.markdown("---")
+st.sidebar.subheader("💖 Support the Writer")
+st.sidebar.markdown("If this tool helped you, consider buying me a coffee!")
+st.sidebar.markdown(
+    '<a href="https://www.buymeacoffee.com/itmasterngw" target="_blank">'
+    '<img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" '
+    'alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" >'
+    '</a>',
+    unsafe_allow_html=True
+)
+
+
 # ---------- Extractors ----------
 
 def extract_text_file(file) -> str:
