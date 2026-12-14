@@ -1494,4 +1494,73 @@ with tab7:
             )
 
             df = pd.DataFrame(st.session_state.bank_stmt_rows)
-            for col in ["Date", "Period", "Description", 
+            for col in ["Date", "Period", "Description", "DR Amount", "CR Amount", "Balance"]:
+                if col not in df.columns:
+                    df[col] = None
+
+            edited_df = st.data_editor(
+                df[["Date", "Period", "Description", "DR Amount", "CR Amount", "Balance"]],
+                num_rows="dynamic",
+                use_container_width=True,
+                key="bank_editor",
+                column_config={
+                    "DR Amount": st.column_config.NumberColumn("DR Amount", format="%.2f"),
+                    "CR Amount": st.column_config.NumberColumn("CR Amount", format="%.2f"),
+                    "Balance": st.column_config.NumberColumn("Balance", format="%.2f"),
+                }
+            )
+
+            st.markdown("---")
+            st.subheader("3️⃣ Meta Information")
+
+            col_a, col_b, col_c = st.columns(3)
+            with col_a:
+                bank_name = st.text_input("Bank", value="", placeholder="e.g. HSBC, Chase, DBS", key="meta_bank")
+            with col_b:
+                company_name = st.text_input("Company name", value="", placeholder="Account holder / company", key="meta_company")
+            with col_c:
+                stmt_date = st.text_input("Statement date", value="", placeholder="e.g. 2024-11-30", key="meta_stmt_date")
+
+            st.markdown("---")
+            st.subheader("4️⃣ Export to Excel")
+
+            if st.button("📊 Generate Excel File", type="primary", use_container_width=True):
+                with st.spinner("Creating Excel..."):
+                    try:
+                        rows = edited_df.to_dict(orient="records")
+                        excel_bytes = create_bank_statement_excel(
+                            rows=rows,
+                            bank=bank_name.strip(),
+                            company_name=company_name.strip(),
+                            statement_date=stmt_date.strip()
+                        )
+                        st.session_state.bank_stmt_excel = excel_bytes
+                        st.success("✅ Excel file ready!")
+                    except Exception as e:
+                        st.error(f"Failed to create Excel: {e}")
+
+            if st.session_state.bank_stmt_excel is not None:
+                original_name = bank_file.name
+                if original_name.lower().endswith(".pdf"):
+                    original_name = original_name[:-4]
+                default_xlsx = f"{original_name}_bank_statement.xlsx"
+
+                custom_xlsx = st.text_input(
+                    "Excel file name",
+                    value=default_xlsx,
+                    key="bank_xlsx_name"
+                )
+                if not custom_xlsx.lower().endswith(".xlsx"):
+                    custom_xlsx += ".xlsx"
+
+                st.download_button(
+                    label="📥 Download Excel Bank Statement",
+                    data=st.session_state.bank_stmt_excel,
+                    file_name=custom_xlsx,
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    type="primary",
+                    key="download_bank_excel"
+                )
+                st.caption(f"File size: {len(st.session_state.bank_stmt_excel) / 1024:.1f} KB")
+                st.caption("Columns: Date • Period • Description • DR Amount • CR Amount • Balance • Bank • Company name • statement date")
