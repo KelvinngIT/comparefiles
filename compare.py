@@ -5,6 +5,15 @@ from io import BytesIO
 import re
 import random
 import string
+import os
+import hashlib
+import tempfile
+import zipfile
+from pathlib import Path
+from collections import defaultdict
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
 
 
 # ---------- Helpers ----------
@@ -18,7 +27,7 @@ def generate_verification_code(length: int = 6) -> str:
     return "".join(random.choices(string.digits, k=length))
 
 
-# ---------- Extractors ----------
+# ---------- Extractors (Single File) ----------
 
 def extract_text_file(file) -> str:
     try:
@@ -46,7 +55,6 @@ def extract_docx(file) -> str:
 
 def extract_xlsx(file) -> str:
     try:
-        from openpyxl import load_workbook
         wb = load_workbook(BytesIO(file.getvalue()), data_only=True)
         lines = []
         for sheet_name in wb.sheetnames:
@@ -95,7 +103,6 @@ def get_content(file) -> str:
 # ---------- Diff helpers ----------
 
 def make_html_diff(text1: str, text2: str, name1: str, name2: str) -> str:
-    """Return only the HTML table (cleaner than full page)"""
     html_diff = HtmlDiff(wrapcolumn=80)
     table = html_diff.make_table(
         text1.splitlines(),
@@ -105,7 +112,6 @@ def make_html_diff(text1: str, text2: str, name1: str, name2: str) -> str:
         context=True,
         numlines=3
     )
-
     style = """
     <style>
         table.diff {
@@ -137,6 +143,213 @@ def make_unified_diff(text1: str, text2: str, name1: str, name2: str) -> str:
     return "".join(diff)
 
 
+# ---------- Folder Comparison Functions ----------
+
+def get_file_hash(filepath, chunk_size=8192):
+    sha256 = hashlib.sha256()
+    try:
+        with open(filepath, "rb") as f:
+            while chunk := f.read(chunk_size):
+                sha256.update(chunk)
+        return sha256.hexdigest()
+    except Exception:
+        return None
+
+
+def scan_folder(folder_path):
+    folder = Path(folder_path).resolve()
+    path_to_hash = {}
+    hash_to_paths = defaultdict(list)
+
+    for root, _, files in os.walk(folder):
+        for file in files:
+            full_path = Path(root) / file
+            rel_path = str(full_path.relative_to(folder)).replace("\\", "/")
+            file_hash = get_file_hash(full_path)
+            if file_hash:
+                path_to_hash[rel_path] = file_hash
+                hash_to_paths[file_hash].append(rel_path)
+
+    return path_to_hash, hash_to_paths
+
+
+def compare_folders(folder_a, folder_b):
+    path_a, hash_a = scan_folder(folder_a)
+    path_b, hash_b = scan_folder(folder_b)
+
+    identical = []
+    renamed = []
+    modified = []
+    only_a = []
+    only_b = []
+
+    all_paths = set(path_a.keys()) | set(path_b.keys())
+    matched_hashes = set()
+
+    for rel_path in sorted(all_paths):
+        in_a = rel_path in path_a
+        in_b = rel_path in path_b
+
+        if in_a and in_b:
+            if path_a[rel_path] == path_b[rel_path]:
+                identical.append({"path": rel_path, "hash": path_a[rel_path]})
+                matched_hashes.add(path_a[rel_path])
+            else:
+                modified.append({
+                    "path": rel_path,
+                    "hash_a": path_a[rel_path],
+                    "hash_b": path_b[rel_path]
+                })
+        elif in_a:
+            only_a.append(rel_path)
+        elif in_b:
+            only_b.append(rel_path)
+
+    common_hashes = set(hash_a.keys()) & set(hash_b.keys())
+
+    for h in common_hashes:
+        if h in matched_hashes:
+            continue
+
+        paths_in_a = [p for p in hash_a[h] if p not in path_b or path_b.get(p) != h]
+        paths_in_b = [p for p in hash_b[h] if p not in path_a or path_a.get(p) != h]
+
+        for pa, pb in zip(paths_in_a, paths_in_b):
+            renamed.append({"path_a": pa, "path_b": pb, "hash": h})
+            if pa in only_a:
+                only_a.remove(pa)
+            if pb in only_b:
+                only_b.remove(pb)
+
+        if len(paths_in_a) > len(paths_in_b):
+            for extra in paths_in_a[len(paths_in_b):]:
+                if extra not in only_a:
+                    only_a.append(extra)
+        elif len(paths_in_b) > len(paths_in_a):
+            for extra in paths_in_b[len(paths_in_a):]:
+                if extra not in only_b:
+                    only_b.append(extra)
+
+    return {
+        "identical": identical,
+        "renamed": renamed,
+        "modified": modified,
+        "only_a": sorted(only_a),
+        "only_b": sorted(only_b)
+    }
+
+
+def create_excel_report(results, folder_a_name="Folder A", folder_b_name="Folder B"):
+    wb = Workbook()
+
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="2F5496")
+    green_fill = PatternFill("solid", fgColor="C6EFCE")
+    yellow_fill = PatternFill("solid", fgColor="FFEB9C")
+    red_fill = PatternFill("solid", fgColor="FFC7CE")
+    blue_fill = PatternFill("solid", fgColor="BDD7EE")
+
+    def style_header(ws):
+        for cell in ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+    def auto_width(ws):
+        for column in ws.columns:
+            max_length = 0
+            column_letter = get_column_letter(column[0].column)
+            for cell in column:
+                try:
+                    if len(str(cell.value)) > max_length:
+                        max_length = len(str(cell.value))
+                except:
+                    pass
+            ws.column_dimensions[column_letter].width = min(max_length + 2, 80)
+
+    # Summary
+    ws = wb.active
+    ws.title = "Summary"
+    ws.append(["Folder Comparison Report"])
+    ws.append([])
+    ws.append(["Folder A", folder_a_name])
+    ws.append(["Folder B", folder_b_name])
+    ws.append([])
+    ws.append(["Category", "Count"])
+    ws.append(["Identical (same path + content)", len(results["identical"])])
+    ws.append(["Renamed / Moved (same content, different name)", len(results["renamed"])])
+    ws.append(["Modified (same path, different content)", len(results["modified"])])
+    ws.append(["Only in Folder A", len(results["only_a"])])
+    ws.append(["Only in Folder B", len(results["only_b"])])
+
+    # Renamed / Moved
+    ws = wb.create_sheet("Renamed_Moved")
+    ws.append(["Path in Folder A", "Path in Folder B", "Content Hash (SHA-256)"])
+    style_header(ws)
+    for item in results["renamed"]:
+        ws.append([item["path_a"], item["path_b"], item["hash"]])
+        for cell in ws[ws.max_row]:
+            cell.fill = yellow_fill
+    auto_width(ws)
+
+    # Modified
+    ws = wb.create_sheet("Modified")
+    ws.append(["Path", "Hash in Folder A", "Hash in Folder B"])
+    style_header(ws)
+    for item in results["modified"]:
+        ws.append([item["path"], item["hash_a"], item["hash_b"]])
+        for cell in ws[ws.max_row]:
+            cell.fill = red_fill
+    auto_width(ws)
+
+    # Only in A
+    ws = wb.create_sheet("Only_in_A")
+    ws.append(["Path in Folder A"])
+    style_header(ws)
+    for path in results["only_a"]:
+        ws.append([path])
+        ws.cell(row=ws.max_row, column=1).fill = blue_fill
+    auto_width(ws)
+
+    # Only in B
+    ws = wb.create_sheet("Only_in_B")
+    ws.append(["Path in Folder B"])
+    style_header(ws)
+    for path in results["only_b"]:
+        ws.append([path])
+        ws.cell(row=ws.max_row, column=1).fill = green_fill
+    auto_width(ws)
+
+    # Identical
+    ws = wb.create_sheet("Identical")
+    ws.append(["Path", "Content Hash (SHA-256)"])
+    style_header(ws)
+    for item in results["identical"]:
+        ws.append([item["path"], item["hash"]])
+    auto_width(ws)
+
+    # Save to BytesIO
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
+
+
+def extract_zip_to_temp(zip_file, temp_dir):
+    """Extract uploaded ZIP into a temporary directory and return the root folder path."""
+    extract_path = Path(temp_dir) / "extracted"
+    extract_path.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(BytesIO(zip_file.getvalue()), 'r') as zip_ref:
+        zip_ref.extractall(extract_path)
+
+    # If the ZIP contains a single top-level folder, use that as root
+    items = list(extract_path.iterdir())
+    if len(items) == 1 and items[0].is_dir():
+        return str(items[0])
+    return str(extract_path)
+
+
 # ---------- Session State ----------
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
@@ -152,7 +365,7 @@ if "code_sent" not in st.session_state:
 
 # ---------- Streamlit UI ----------
 st.set_page_config(
-    page_title="File Comparator",
+    page_title="File & Folder Comparator",
     page_icon="📄",
     layout="wide"
 )
@@ -242,105 +455,195 @@ st.sidebar.caption("Thank you for your support! ☕")
 # Main App
 # ======================
 if not st.session_state.logged_in:
-    st.title("📄 File Comparator")
+    st.title("📄 File & Folder Comparator")
     st.info("👈 Please login with your email in the sidebar to continue.")
     st.stop()
 
-st.title("📄 File Comparator")
+st.title("📄 File & Folder Comparator")
 st.markdown(f"Welcome, **{st.session_state.user_email}**!")
-st.markdown("Compare **Word**, **Excel**, **PDF**, **code**, and **text** files side by side.")
 
-# Sidebar settings (only shown when logged in)
+# Mode selection
+compare_mode = st.radio(
+    "Choose comparison mode",
+    ["📄 Single Files", "📁 Folders (ZIP)"],
+    horizontal=True
+)
+
+# Sidebar settings
 with st.sidebar:
     st.markdown("---")
     st.header("Settings")
-    view_mode = st.radio(
-        "View mode",
-        ["Side-by-side (HTML)", "Unified Diff", "Raw Text"],
-        index=0
-    )
+    if compare_mode == "📄 Single Files":
+        view_mode = st.radio(
+            "View mode",
+            ["Side-by-side (HTML)", "Unified Diff", "Raw Text"],
+            index=0
+        )
     st.markdown("---")
     st.markdown("### Supported formats")
     st.markdown("""
+    **Single Files:**
     - `.docx` (Word)
     - `.xlsx` / `.xlsm` (Excel)
     - `.pdf`
-    - `.txt`, `.py`, `.js`, `.java`, `.cpp`, `.md`, etc.
+    - Text / Code files
+
+    **Folders:**
+    - Upload two **ZIP** files (each containing a folder)
+    - Detects renamed files by content hash
     """)
     st.markdown("---")
-    st.info("Make sure these packages are in requirements.txt:\n- python-docx\n- openpyxl\n- pypdf")
+    st.info("Required packages:\n- python-docx\n- openpyxl\n- pypdf")
 
-# Main area
-col1, col2 = st.columns(2)
+# ======================
+# SINGLE FILE MODE
+# ======================
+if compare_mode == "📄 Single Files":
+    st.markdown("Compare **Word**, **Excel**, **PDF**, **code**, and **text** files side by side.")
 
-with col1:
-    st.subheader("File 1 (Old / Original)")
-    file1 = st.file_uploader("Upload first file", key="file1")
+    col1, col2 = st.columns(2)
 
-with col2:
-    st.subheader("File 2 (New / Modified)")
-    file2 = st.file_uploader("Upload second file", key="file2")
+    with col1:
+        st.subheader("File 1 (Old / Original)")
+        file1 = st.file_uploader("Upload first file", key="file1")
 
-# Compare button
-if st.button("🔍 Compare Files", type="primary", use_container_width=True):
-    if not file1 or not file2:
-        st.warning("Please upload **both** files.")
-    else:
-        with st.spinner("Extracting content and generating diff..."):
-            content1 = get_content(file1)
-            content2 = get_content(file2)
+    with col2:
+        st.subheader("File 2 (New / Modified)")
+        file2 = st.file_uploader("Upload second file", key="file2")
 
-            name1 = file1.name
-            name2 = file2.name
+    if st.button("🔍 Compare Files", type="primary", use_container_width=True):
+        if not file1 or not file2:
+            st.warning("Please upload **both** files.")
+        else:
+            with st.spinner("Extracting content and generating diff..."):
+                content1 = get_content(file1)
+                content2 = get_content(file2)
 
-            st.success(f"Compared: **{name1}**  ↔  **{name2}**")
+                name1 = file1.name
+                name2 = file2.name
 
-            lines1 = len(content1.splitlines())
-            lines2 = len(content2.splitlines())
-            st.caption(f"File 1: {lines1} lines  |  File 2: {lines2} lines")
+                st.success(f"Compared: **{name1}**  ↔  **{name2}**")
 
-            # Check for extraction errors
-            if content1.startswith("[Error") or content2.startswith("[Error"):
-                st.error("One or both files could not be read properly.")
-                st.code(content1 if content1.startswith("[Error") else content2)
-            elif content1 == content2:
-                st.balloons()
-                st.success("✅ The two files are identical!")
-            else:
-                st.info("Differences found ↓")
+                lines1 = len(content1.splitlines())
+                lines2 = len(content2.splitlines())
+                st.caption(f"File 1: {lines1} lines  |  File 2: {lines2} lines")
 
-                if view_mode == "Side-by-side (HTML)":
-                    html = make_html_diff(content1, content2, name1, name2)
+                if content1.startswith("[Error") or content2.startswith("[Error"):
+                    st.error("One or both files could not be read properly.")
+                    st.code(content1 if content1.startswith("[Error") else content2)
+                elif content1 == content2:
+                    st.balloons()
+                    st.success("✅ The two files are identical!")
+                else:
+                    st.info("Differences found ↓")
 
-                    # Display the HTML table
-                    components.html(html, height=700, scrolling=True)
+                    if view_mode == "Side-by-side (HTML)":
+                        html = make_html_diff(content1, content2, name1, name2)
+                        components.html(html, height=700, scrolling=True)
+                        st.download_button(
+                            label="⬇️ Download HTML Report",
+                            data=html,
+                            file_name="diff_report.html",
+                            mime="text/html"
+                        )
+                    elif view_mode == "Unified Diff":
+                        diff_text = make_unified_diff(content1, content2, name1, name2)
+                        st.code(diff_text, language="diff")
+                        st.download_button(
+                            label="⬇️ Download Diff",
+                            data=diff_text,
+                            file_name="diff.txt",
+                            mime="text/plain"
+                        )
+                    else:
+                        c1, c2 = st.columns(2)
+                        with c1:
+                            st.subheader(name1)
+                            st.text_area("Content", content1, height=500, key="raw1")
+                        with c2:
+                            st.subheader(name2)
+                            st.text_area("Content", content2, height=500, key="raw2")
 
-                    st.download_button(
-                        label="⬇️ Download HTML Report",
-                        data=html,
-                        file_name="diff_report.html",
-                        mime="text/html"
-                    )
+# ======================
+# FOLDER MODE (ZIP)
+# ======================
+else:
+    st.markdown("""
+    Compare two folders by uploading them as **ZIP files**.  
+    The tool detects files with the **same content but different names** (renamed/moved files).
+    """)
 
-                elif view_mode == "Unified Diff":
-                    diff_text = make_unified_diff(content1, content2, name1, name2)
-                    st.code(diff_text, language="diff")
+    col1, col2 = st.columns(2)
 
-                    st.download_button(
-                        label="⬇️ Download Diff",
-                        data=diff_text,
-                        file_name="diff.txt",
-                        mime="text/plain"
-                    )
+    with col1:
+        st.subheader("Folder A (ZIP)")
+        zip_a = st.file_uploader("Upload first folder as ZIP", type=["zip"], key="zip_a")
 
-                else:  # Raw Text
-                    c1, c2 = st.columns(2)
-                    with c1:
-                        st.subheader(name1)
-                        st.text_area("Content", content1, height=500, key="raw1")
-                    with c2:
-                        st.subheader(name2)
-                        st.text_area("Content", content2, height=500, key="raw2")
+    with col2:
+        st.subheader("Folder B (ZIP)")
+        zip_b = st.file_uploader("Upload second folder as ZIP", type=["zip"], key="zip_b")
+
+    if st.button("🔍 Compare Folders", type="primary", use_container_width=True):
+        if not zip_a or not zip_b:
+            st.warning("Please upload **both** ZIP files.")
+        else:
+            with st.spinner("Extracting ZIPs and comparing folders by content hash..."):
+                try:
+                    with tempfile.TemporaryDirectory() as temp_dir:
+                        folder_a_path = extract_zip_to_temp(zip_a, Path(temp_dir) / "a")
+                        folder_b_path = extract_zip_to_temp(zip_b, Path(temp_dir) / "b")
+
+                        results = compare_folders(folder_a_path, folder_b_path)
+
+                        # Summary metrics
+                        st.success("Folder comparison completed!")
+
+                        m1, m2, m3, m4, m5 = st.columns(5)
+                        m1.metric("Identical", len(results["identical"]))
+                        m2.metric("Renamed / Moved", len(results["renamed"]))
+                        m3.metric("Modified", len(results["modified"]))
+                        m4.metric("Only in A", len(results["only_a"]))
+                        m5.metric("Only in B", len(results["only_b"]))
+
+                        # Show Renamed files (most interesting)
+                        if results["renamed"]:
+                            st.subheader("🔄 Renamed / Moved Files (same content, different name)")
+                            renamed_data = [
+                                {"Folder A Path": r["path_a"], "Folder B Path": r["path_b"]}
+                                for r in results["renamed"]
+                            ]
+                            st.dataframe(renamed_data, use_container_width=True)
+
+                        if results["modified"]:
+                            st.subheader("✏️ Modified Files (same path, different content)")
+                            modified_data = [{"Path": m["path"]} for m in results["modified"]]
+                            st.dataframe(modified_data, use_container_width=True)
+
+                        if results["only_a"]:
+                            with st.expander(f"📁 Only in Folder A ({len(results['only_a'])} files)"):
+                                st.write(results["only_a"])
+
+                        if results["only_b"]:
+                            with st.expander(f"📁 Only in Folder B ({len(results['only_b'])} files)"):
+                                st.write(results["only_b"])
+
+                        # Excel download
+                        excel_data = create_excel_report(
+                            results,
+                            folder_a_name=zip_a.name,
+                            folder_b_name=zip_b.name
+                        )
+
+                        st.download_button(
+                            label="⬇️ Download Full Excel Report",
+                            data=excel_data,
+                            file_name="folder_comparison_report.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            type="primary"
+                        )
+
+                except Exception as e:
+                    st.error(f"Error during folder comparison: {e}")
 
 # Footer
 st.markdown("---")
