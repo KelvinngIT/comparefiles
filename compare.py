@@ -8,12 +8,15 @@ import string
 import os
 import hashlib
 import tempfile
-import zipfile
 from pathlib import Path
 from collections import defaultdict
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
+
+# For local folder selection
+import tkinter as tk
+from tkinter import filedialog
 
 
 # ---------- Helpers ----------
@@ -25,6 +28,16 @@ def is_valid_email(email: str) -> bool:
 
 def generate_verification_code(length: int = 6) -> str:
     return "".join(random.choices(string.digits, k=length))
+
+
+def select_folder():
+    """Open a native folder selection dialog (works only when running locally)."""
+    root = tk.Tk()
+    root.withdraw()  # Hide the main window
+    root.wm_attributes('-topmost', 1)  # Bring dialog to front
+    folder_path = filedialog.askdirectory(master=root)
+    root.destroy()
+    return folder_path if folder_path else None
 
 
 # ---------- Extractors (Single File) ----------
@@ -164,11 +177,14 @@ def scan_folder(folder_path):
     for root, _, files in os.walk(folder):
         for file in files:
             full_path = Path(root) / file
-            rel_path = str(full_path.relative_to(folder)).replace("\\", "/")
-            file_hash = get_file_hash(full_path)
-            if file_hash:
-                path_to_hash[rel_path] = file_hash
-                hash_to_paths[file_hash].append(rel_path)
+            try:
+                rel_path = str(full_path.relative_to(folder)).replace("\\", "/")
+                file_hash = get_file_hash(full_path)
+                if file_hash:
+                    path_to_hash[rel_path] = file_hash
+                    hash_to_paths[file_hash].append(rel_path)
+            except Exception:
+                continue
 
     return path_to_hash, hash_to_paths
 
@@ -328,26 +344,10 @@ def create_excel_report(results, folder_a_name="Folder A", folder_b_name="Folder
         ws.append([item["path"], item["hash"]])
     auto_width(ws)
 
-    # Save to BytesIO
     output = BytesIO()
     wb.save(output)
     output.seek(0)
     return output
-
-
-def extract_zip_to_temp(zip_file, temp_dir):
-    """Extract uploaded ZIP into a temporary directory and return the root folder path."""
-    extract_path = Path(temp_dir) / "extracted"
-    extract_path.mkdir(parents=True, exist_ok=True)
-
-    with zipfile.ZipFile(BytesIO(zip_file.getvalue()), 'r') as zip_ref:
-        zip_ref.extractall(extract_path)
-
-    # If the ZIP contains a single top-level folder, use that as root
-    items = list(extract_path.iterdir())
-    if len(items) == 1 and items[0].is_dir():
-        return str(items[0])
-    return str(extract_path)
 
 
 # ---------- Session State ----------
@@ -361,6 +361,12 @@ if "pending_email" not in st.session_state:
     st.session_state.pending_email = None
 if "code_sent" not in st.session_state:
     st.session_state.code_sent = False
+
+# Folder paths
+if "folder_a" not in st.session_state:
+    st.session_state.folder_a = None
+if "folder_b" not in st.session_state:
+    st.session_state.folder_b = None
 
 
 # ---------- Streamlit UI ----------
@@ -435,7 +441,6 @@ else:
         st.session_state.code_sent = False
         st.rerun()
 
-# Support the Writer
 st.sidebar.markdown("---")
 st.sidebar.subheader("💖 Support the Writer")
 st.sidebar.markdown("If this tool helped you, consider buying me a coffee!")
@@ -465,7 +470,7 @@ st.markdown(f"Welcome, **{st.session_state.user_email}**!")
 # Mode selection
 compare_mode = st.radio(
     "Choose comparison mode",
-    ["📄 Single Files", "📁 Folders (ZIP)"],
+    ["📄 Single Files", "📁 Folders"],
     horizontal=True
 )
 
@@ -489,7 +494,7 @@ with st.sidebar:
     - Text / Code files
 
     **Folders:**
-    - Upload two **ZIP** files (each containing a folder)
+    - Select real folders on your computer
     - Detects renamed files by content hash
     """)
     st.markdown("---")
@@ -565,82 +570,114 @@ if compare_mode == "📄 Single Files":
                             st.text_area("Content", content2, height=500, key="raw2")
 
 # ======================
-# FOLDER MODE (ZIP)
+# FOLDER MODE (Direct Folder Selection)
 # ======================
 else:
     st.markdown("""
-    Compare two folders by uploading them as **ZIP files**.  
-    The tool detects files with the **same content but different names** (renamed/moved files).
+    Select two folders on your computer.  
+    The tool compares them by **content hash** and detects files that have the **same content but different names**.
     """)
+
+    st.info("⚠️ Folder selection only works when you run this app **locally** on your computer (`streamlit run your_script.py`).")
 
     col1, col2 = st.columns(2)
 
     with col1:
-        st.subheader("Folder A (ZIP)")
-        zip_a = st.file_uploader("Upload first folder as ZIP", type=["zip"], key="zip_a")
+        st.subheader("Folder A")
+        if st.button("📂 Select Folder A", use_container_width=True):
+            folder = select_folder()
+            if folder:
+                st.session_state.folder_a = folder
+                st.rerun()
+
+        if st.session_state.folder_a:
+            st.success(f"Selected:\n`{st.session_state.folder_a}`")
+        else:
+            st.caption("No folder selected yet")
 
     with col2:
-        st.subheader("Folder B (ZIP)")
-        zip_b = st.file_uploader("Upload second folder as ZIP", type=["zip"], key="zip_b")
+        st.subheader("Folder B")
+        if st.button("📂 Select Folder B", use_container_width=True):
+            folder = select_folder()
+            if folder:
+                st.session_state.folder_b = folder
+                st.rerun()
+
+        if st.session_state.folder_b:
+            st.success(f"Selected:\n`{st.session_state.folder_b}`")
+        else:
+            st.caption("No folder selected yet")
+
+    st.markdown("---")
+
+    # Clear buttons
+    c1, c2, c3 = st.columns([1, 1, 2])
+    with c1:
+        if st.button("Clear Folder A"):
+            st.session_state.folder_a = None
+            st.rerun()
+    with c2:
+        if st.button("Clear Folder B"):
+            st.session_state.folder_b = None
+            st.rerun()
 
     if st.button("🔍 Compare Folders", type="primary", use_container_width=True):
-        if not zip_a or not zip_b:
-            st.warning("Please upload **both** ZIP files.")
+        if not st.session_state.folder_a or not st.session_state.folder_b:
+            st.warning("Please select **both** folders first.")
+        elif not os.path.isdir(st.session_state.folder_a) or not os.path.isdir(st.session_state.folder_b):
+            st.error("One or both selected paths are not valid folders.")
         else:
-            with st.spinner("Extracting ZIPs and comparing folders by content hash..."):
+            with st.spinner("Scanning folders and comparing by content hash... This may take a while for large folders."):
                 try:
-                    with tempfile.TemporaryDirectory() as temp_dir:
-                        folder_a_path = extract_zip_to_temp(zip_a, Path(temp_dir) / "a")
-                        folder_b_path = extract_zip_to_temp(zip_b, Path(temp_dir) / "b")
+                    results = compare_folders(
+                        st.session_state.folder_a,
+                        st.session_state.folder_b
+                    )
 
-                        results = compare_folders(folder_a_path, folder_b_path)
+                    st.success("Folder comparison completed!")
 
-                        # Summary metrics
-                        st.success("Folder comparison completed!")
+                    m1, m2, m3, m4, m5 = st.columns(5)
+                    m1.metric("Identical", len(results["identical"]))
+                    m2.metric("Renamed / Moved", len(results["renamed"]))
+                    m3.metric("Modified", len(results["modified"]))
+                    m4.metric("Only in A", len(results["only_a"]))
+                    m5.metric("Only in B", len(results["only_b"]))
 
-                        m1, m2, m3, m4, m5 = st.columns(5)
-                        m1.metric("Identical", len(results["identical"]))
-                        m2.metric("Renamed / Moved", len(results["renamed"]))
-                        m3.metric("Modified", len(results["modified"]))
-                        m4.metric("Only in A", len(results["only_a"]))
-                        m5.metric("Only in B", len(results["only_b"]))
+                    if results["renamed"]:
+                        st.subheader("🔄 Renamed / Moved Files (same content, different name)")
+                        renamed_data = [
+                            {"Folder A Path": r["path_a"], "Folder B Path": r["path_b"]}
+                            for r in results["renamed"]
+                        ]
+                        st.dataframe(renamed_data, use_container_width=True)
 
-                        # Show Renamed files (most interesting)
-                        if results["renamed"]:
-                            st.subheader("🔄 Renamed / Moved Files (same content, different name)")
-                            renamed_data = [
-                                {"Folder A Path": r["path_a"], "Folder B Path": r["path_b"]}
-                                for r in results["renamed"]
-                            ]
-                            st.dataframe(renamed_data, use_container_width=True)
+                    if results["modified"]:
+                        st.subheader("✏️ Modified Files (same path, different content)")
+                        modified_data = [{"Path": m["path"]} for m in results["modified"]]
+                        st.dataframe(modified_data, use_container_width=True)
 
-                        if results["modified"]:
-                            st.subheader("✏️ Modified Files (same path, different content)")
-                            modified_data = [{"Path": m["path"]} for m in results["modified"]]
-                            st.dataframe(modified_data, use_container_width=True)
+                    if results["only_a"]:
+                        with st.expander(f"📁 Only in Folder A ({len(results['only_a'])} files)"):
+                            st.write(results["only_a"])
 
-                        if results["only_a"]:
-                            with st.expander(f"📁 Only in Folder A ({len(results['only_a'])} files)"):
-                                st.write(results["only_a"])
+                    if results["only_b"]:
+                        with st.expander(f"📁 Only in Folder B ({len(results['only_b'])} files)"):
+                            st.write(results["only_b"])
 
-                        if results["only_b"]:
-                            with st.expander(f"📁 Only in Folder B ({len(results['only_b'])} files)"):
-                                st.write(results["only_b"])
+                    # Excel download
+                    excel_data = create_excel_report(
+                        results,
+                        folder_a_name=st.session_state.folder_a,
+                        folder_b_name=st.session_state.folder_b
+                    )
 
-                        # Excel download
-                        excel_data = create_excel_report(
-                            results,
-                            folder_a_name=zip_a.name,
-                            folder_b_name=zip_b.name
-                        )
-
-                        st.download_button(
-                            label="⬇️ Download Full Excel Report",
-                            data=excel_data,
-                            file_name="folder_comparison_report.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            type="primary"
-                        )
+                    st.download_button(
+                        label="⬇️ Download Full Excel Report",
+                        data=excel_data,
+                        file_name="folder_comparison_report.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary"
+                    )
 
                 except Exception as e:
                     st.error(f"Error during folder comparison: {e}")
